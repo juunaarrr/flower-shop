@@ -2,7 +2,7 @@ import sys, os, traceback
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from PyQt6.QtCore import Qt, QDate, QDateTime
-from PyQt6.QtGui import QFont
+from PyQt6.QtGui import QFont, QPalette, QColor
 from PyQt6.QtWidgets import *
 from .db import Database
 from .security import verify_password, hash_password
@@ -19,9 +19,14 @@ QPushButton:hover {{ background:#d7e7fb; }}
 QPushButton:pressed {{ background:#b9d4f7; }}
 QPushButton#primary,QPushButton#navActive {{ background:{BLUE}; color:white; border:0; font-weight:600; }}
 QPushButton#nav {{ background:transparent; color:white; text-align:left; border:0; padding:9px 10px; }}
+QPushButton#nav:disabled {{ color:#8fa9cf; }}
 QPushButton#nav:hover,QPushButton#navActive {{ background:#2670c8; }}
 QLineEdit,QComboBox,QDateEdit,QTimeEdit,QSpinBox,QDoubleSpinBox,QTextEdit {{ background:white; border:1px solid #cbd8e8; border-radius:6px; padding:7px; min-height:20px; }}
-QTableWidget {{ background:white; border:1px solid #d5e0ee; border-radius:8px; gridline-color:#e4ebf4; selection-background-color:#d8e8fb; selection-color:#123f82; }}
+QTableWidget {{ background:white; alternate-background-color:#f4f8fd; color:#18324f; border:1px solid #d5e0ee; border-radius:8px; gridline-color:#e4ebf4; selection-background-color:{BLUE}; selection-color:#ffffff; }}
+QTableView::item {{ color:#18324f; }}
+QTableView::item:selected {{ background:{BLUE}; color:#ffffff; }}
+QTableView::item:selected:!active {{ background:{BLUE}; color:#ffffff; }}
+QTableCornerButton::section {{ background:#e5effc; border:0; }}
 QHeaderView::section {{ background:#e5effc; color:#17477f; padding:8px; border:0; font-weight:700; }}
 QGroupBox {{ background:white; border:1px solid #d8e4f2; border-radius:9px; margin-top:12px; padding:12px; font-weight:700; }}
 QGroupBox::title {{ subcontrol-origin:margin; left:12px; padding:0 5px; color:#17477f; }}
@@ -182,9 +187,11 @@ class MainWindow(QMainWindow):
         except Exception as e: QMessageBox.critical(self,'Ошибка',str(e))
 
     def card(self,title,description,open_cb,add_cb=None):
-        box=QGroupBox(title); v=QVBoxLayout(box); desc=QLabel(description); desc.setWordWrap(True); v.addWidget(desc); row=QHBoxLayout(); a=QPushButton('Открыть'); a.clicked.connect(open_cb); row.addWidget(a)
+        box=QGroupBox(title); v=QVBoxLayout(box); desc=QLabel(description); desc.setWordWrap(True); v.addWidget(desc); row=QHBoxLayout()
+        # Сигнал clicked передает аргумент checked; без обертки он попадал бы в параметры обработчика
+        a=QPushButton('Открыть'); a.clicked.connect(lambda _=False: open_cb()); row.addWidget(a)
         if add_cb:
-            b=QPushButton('Добавить'); b.clicked.connect(add_cb); row.addWidget(b)
+            b=QPushButton('Добавить'); b.clicked.connect(lambda _=False: add_cb()); row.addWidget(b)
         v.addLayout(row); return box
 
     def page_directories(self):
@@ -267,7 +274,9 @@ class MainWindow(QMainWindow):
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        h=table.horizontalHeader()
+        h.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)   # заголовки не обрезаются
+        h.setStretchLastSection(True)
         table.setSortingEnabled(True)
 
     def filter_table(self,table,text):
@@ -336,19 +345,20 @@ class MainWindow(QMainWindow):
     def refresh_stock(self,*_):
         if self.stock_table is None: return
         store=self.stock_store.currentData(); category=self.stock_category.currentData(); search=self.stock_search.text().strip()
+        # Товар показывается в каждой торговой точке; отсутствующий в stock остаток равен 0
         sql='''
             SELECT
                 p.id,
                 p.name AS "Товар",
                 COALESCE(c.name, '—') AS "Категория",
                 s.name AS "Торговая точка",
-                st.quantity AS "Остаток",
+                COALESCE(st.quantity, 0) AS "Остаток",
                 p.min_stock AS "Минимальный остаток",
                 p.purchase_price AS "Закупочная цена",
                 p.retail_price AS "Розничная цена"
-            FROM stock st
-            JOIN products p ON p.id = st.product_id
-            JOIN stores s ON s.id = st.store_id
+            FROM products p
+            CROSS JOIN stores s
+            LEFT JOIN stock st ON st.product_id = p.id AND st.store_id = s.id
             LEFT JOIN categories c ON c.id = p.category_id
             WHERE (%s::integer IS NULL OR s.id = %s)
               AND (%s::integer IS NULL OR p.category_id = %s)
@@ -469,7 +479,8 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(dlg,'Готово',f'{title} №{docid} успешно проведен. Остатки обновлены.'); dlg.accept()
             except Exception as e: QMessageBox.critical(dlg,'Операция не выполнена',str(e))
         btn=QPushButton({'Поступления':'Провести поступление','Продажи':'Оформить продажу','Списания':'Провести списание'}[kind]); btn.setObjectName('primary'); btn.clicked.connect(save); main.addWidget(btn)
-        if dlg.exec(): self.page_document(kind)
+        # show_page очищает экран; вызов page_document напрямую дублировал бы содержимое страницы
+        if dlg.exec(): self.show_page(kind)
 
     def page_document(self,kind):
         self.header(kind)
@@ -610,7 +621,8 @@ class MainWindow(QMainWindow):
     def run_report(self,name):
         start=self.report_from.date().toPyDate(); end=self.report_to.date().toPyDate(); store=self.report_store.currentData()
         if start>end: QMessageBox.warning(self,'Проверка','Дата начала позже даты окончания.'); return
-        if name=='Остатки': sql='SELECT p.name AS "Товар",s.name AS "Торговая точка",st.quantity AS "Остаток",p.min_stock AS "Минимум" FROM stock st JOIN products p ON p.id=st.product_id JOIN stores s ON s.id=st.store_id WHERE (%s::integer IS NULL OR s.id=%s) ORDER BY s.name,p.name'; params=(store,store)
+        if name=='Остатки':
+            sql='SELECT p.name AS "Товар",s.name AS "Торговая точка",COALESCE(st.quantity,0) AS "Остаток",p.min_stock AS "Минимум" FROM products p CROSS JOIN stores s LEFT JOIN stock st ON st.product_id=p.id AND st.store_id=s.id WHERE (%s::integer IS NULL OR s.id=%s) ORDER BY s.name,p.name'; params=(store,store)
         elif name in ('Продажи за период','Продажи по магазинам','Сводный отчет по сети','Отчет по магазину'):
             sql='SELECT s.name AS "Торговая точка",COUNT(a.id) AS "Количество продаж",COALESCE(SUM(a.total),0) AS "Выручка" FROM sales a JOIN stores s ON s.id=a.store_id WHERE a.doc_date BETWEEN %s AND %s AND (%s::integer IS NULL OR s.id=%s) GROUP BY s.name ORDER BY s.name'; params=(start,end,store,store)
         elif name=='Поступления': sql='SELECT r.id AS "Документ",s.name AS "Торговая точка",r.doc_date AS "Дата",r.total AS "Сумма" FROM receipts r JOIN stores s ON s.id=r.store_id WHERE r.doc_date BETWEEN %s AND %s AND (%s::integer IS NULL OR s.id=%s) ORDER BY r.doc_date DESC'; params=(start,end,store,store)
@@ -624,8 +636,29 @@ class MainWindow(QMainWindow):
         self.close()
 
 
+def excepthook(exc_type, exc, tb):
+    # Ошибка в обработчике интерфейса не должна закрывать программу: показываем сообщение
+    print(''.join(traceback.format_exception(exc_type,exc,tb)),file=sys.stderr)
+    QMessageBox.critical(QApplication.activeWindow(),'Ошибка',f'Произошла ошибка:\n{exc}')
+
+def make_palette():
+    # Светлая палитра не зависит от темы Windows, поэтому текст в таблицах всегда читаем
+    pal=QPalette()
+    pal.setColor(QPalette.ColorRole.Window,QColor('#f4f7fc'))
+    pal.setColor(QPalette.ColorRole.WindowText,QColor('#18324f'))
+    pal.setColor(QPalette.ColorRole.Base,QColor('#ffffff'))
+    pal.setColor(QPalette.ColorRole.AlternateBase,QColor('#f4f8fd'))
+    pal.setColor(QPalette.ColorRole.Text,QColor('#18324f'))
+    pal.setColor(QPalette.ColorRole.Button,QColor('#e8f0fc'))
+    pal.setColor(QPalette.ColorRole.ButtonText,QColor('#17477f'))
+    pal.setColor(QPalette.ColorRole.Highlight,QColor(BLUE))
+    pal.setColor(QPalette.ColorRole.HighlightedText,QColor('#ffffff'))
+    return pal
+
 def main():
-    app=QApplication(sys.argv); app.setStyle('Fusion'); app.setStyleSheet(STYLE); db=Database()
+    app=QApplication(sys.argv); app.setStyle('Fusion'); app.setPalette(make_palette()); app.setStyleSheet(STYLE)
+    sys.excepthook=excepthook
+    db=Database()
     try:
         db.ensure_admin()
     except Exception as e:
